@@ -30,15 +30,13 @@ echo "== library =="
 SOURCES=$(find src/main/java -name '*.java' \
     ! -path '*/flyweight/processor/*' \
     ! -name 'Flyweight.java' ! -name 'FixedString.java' ! -name 'FixedBytes.java')
-"$JAVAC" -source 25 -target 25 -Xlint:all -Xlint:-processing \
-    --add-exports java.base/jdk.internal.vm.annotation=ALL-UNNAMED \
+"$JAVAC" --release 25 -Xlint:all -Xlint:-processing \
     --add-modules jdk.management \
     -cp out/annotations -d out/classes $SOURCES
 
 echo "== tests (generating flyweights) =="
 # shellcheck disable=SC2046
-"$JAVAC" -source 25 -target 25 --add-modules jdk.management \
-    --add-exports java.base/jdk.internal.vm.annotation=ALL-UNNAMED \
+"$JAVAC" --release 25 --add-modules jdk.management \
     -cp out/classes:out/annotations \
     -processorpath "out/processor:out/annotations" \
     -processor io.ipcring.flyweight.processor.FlyweightProcessor \

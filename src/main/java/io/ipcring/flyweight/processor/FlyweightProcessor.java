@@ -490,7 +490,6 @@ public final class FlyweightProcessor extends AbstractProcessor {
             case DOUBLE -> "putDouble";
             default -> throw new IllegalArgumentException();
         };
-        out.append("    @jdk.internal.vm.annotation.ForceInline\n");
         out.append("    @Override\n    public ").append(type).append(" ").append(f.name).append("() {\n");
         if (f.kind == Kind.BOOLEAN) {
             out.append("        return RawMemory.ENABLED\n");
@@ -504,7 +503,6 @@ public final class FlyweightProcessor extends AbstractProcessor {
                     .append(up).append("));\n");
         }
         out.append("    }\n\n");
-        out.append("    @jdk.internal.vm.annotation.ForceInline\n");
         out.append("    public void ").append(setter).append("(").append(type).append(" value) {\n");
         if (f.kind == Kind.BOOLEAN) {
             out.append("        if (RawMemory.ENABLED) {\n");
