@@ -7,7 +7,7 @@ Foreign Function & Memory API. The repo is Jring; the Java package is
 It is also a **showcase for [jprof](https://github.com/davidtos/JProf)**: the
 ring is a real, allocation-free, two-process workload, and the
 [profiling section](#how-jprof-was-used) shows what a two-PID jprof session
-captures on it, what it proved, and what it could not.
+captures on it and what it proved.
 
 The producer writes fields directly into a shared `mmap` through a generated
 flyweight view; the consumer reads the same bytes through the same view. There
@@ -198,7 +198,10 @@ instructions per message in both layouts**, but **~60.4 cycles/msg for fixed
 stride versus ~64.5 for variable**. Same instruction count, higher IPC. That is
 the memory-level-parallelism explanation: fixed stride removes the
 header → length → next-offset dependency, so the consumer stalls less. jprof
-*confirmed* that mechanism; it did not invent the change.
+confirmed that mechanism. The two changes themselves came from reading the
+protocol and from paired wall-clock runs — the release store was worth ~3.5%
+and fixed stride ~3.1% (~5.7% combined); this profile is what explained why
+the second one worked.
 
 The CPU samples said the same thing from the other direction:
 
@@ -227,22 +230,6 @@ the correct result, not missing data.
   ENOENT). The `dtlb_*` counters are available, but on this machine
   `dtlb_loads` is a sub-event, not a denominator for all loads, so its ratio is
   not a TLB hit rate.
-
-### What jprof did not do
-
-It did not find the two changes that made this fast. Both came from reading the
-protocol and from paired wall-clock runs:
-
-1. **Release store instead of a volatile store.** The unsafe publish path used
-   `Unsafe.putLongVolatile`, a full-fence store, for every commit. A record
-   publication only needs a release store. Worth ~3.5%.
-2. **Fixed-stride slots.** Every record occupies the same slot, so the consumer
-   advances by a constant instead of reading each record's length first. Worth
-   ~3.1% on its own, ~5.7% combined with the release store.
-
-jprof's role was attribution and falsification — confirming the cycle/instruction
-split and ruling out contention and LLC misses — not discovery. Claiming
-otherwise would be dishonest.
 
 ### Operational notes
 
