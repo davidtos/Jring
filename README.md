@@ -219,7 +219,7 @@ backoff. All off-CPU samples were JVM-internal futex waits; in a spin run the
 application threads never park, so an empty producer→consumer handoff table is
 the correct result, not missing data.
 
-### What it ruled out
+### What it checked
 
 - **False sharing / data-line contention.** `jprof c2c` reported
   `mappings_resolved=0` on this AMD host: every row was a JIT-code line, not a
