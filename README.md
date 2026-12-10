@@ -4,6 +4,11 @@ A single-producer / single-consumer shared-memory ring for Java, built on the
 Foreign Function & Memory API. The repo is Jring; the Java package is
 `io.ipcring`.
 
+It is also a **showcase for [jprof](https://github.com/davidtos/JProf)**: the
+ring is a real, allocation-free, two-process workload, and the
+[profiling section](#how-jprof-was-used) shows what a two-PID jprof session
+captures on it, what it proved, and what it could not.
+
 The producer writes fields directly into a shared `mmap` through a generated
 flyweight view; the consumer reads the same bytes through the same view. There
 is no `byte[]`, no encode/decode step and no per-message allocation on the fast
@@ -125,26 +130,59 @@ None of it has been reproduced on a second machine.
 
 ## How jprof was used
 
-The profiler is [jprof](https://github.com/davidtos/JProf) — a Linux
-Java + eBPF profiler with JVMTI frame attribution, per-thread PMU counters,
-off-CPU/futex tracking and `perf c2c` integration. It was the profiler used
-throughout this work. This section is deliberately specific about what it
-contributed and what it did not.
+[jprof](https://github.com/davidtos/JProf) is a Linux Java + eBPF profiler: a
+JVMTI agent for Java frame attribution, kernel-side sampling, per-thread PMU
+counters, off-CPU/futex tracking, and `perf c2c` integration. This repo is a
+deliberate showcase for it, so this section shows the actual session rather
+than a summary sentence.
 
-### The capture
+### One session, two processes
 
-Both JVMs were launched with the JVMTI agent so kernel samples resolve to Java
-frames, and recorded as one two-PID session while the measured burst was
-running:
-
-```sh
-jprof record --pids <producer-pid>,<consumer-pid> \
-  --duration 6 --sample-hz 999 --db session.db
+```text
+  producer JVM ──┐                         ┌── consumer JVM
+                 │   /dev/shm/ring (mmap)  │
+                 └──────────┬──────────────┘
+                            │
+              jprof record --pids P,C
+                            │
+        ┌───────────────────┴───────────────────┐
+        │ per-thread PMU   CPU samples          │
+        │ off-CPU/futex    wakeup->switch       │
+        │ JFR (optional)   perf c2c (separate)  │
+        └───────────────────┬───────────────────┘
+                            ▼
+                    session.db + summary
 ```
 
-`jprof c2c --pids ...` was run separately for cache-line contention.
+### The commands
 
-### What jprof showed
+```sh
+jprof doctor                                             # readiness
+jprof record --pids <producer>,<consumer> \
+  --duration 6 --sample-hz 999 --db session.db           # one timeline
+jprof summarize --db session.db --session <id>           # folded stacks + PMU
+jprof c2c --pids <producer>,<consumer> \
+  --duration 3 --db c2c.db                               # contention
+```
+
+Both JVMs were launched with
+`-agentpath:.../libjprof_agent.so=include=io.ipcring`, so kernel samples
+resolve through inlined Java frames instead of raw JIT addresses.
+
+### What one session contained
+
+6.36 s, two JVMs, 27 threads:
+
+| Signal | Captured |
+|---|---|
+| PMU | 27/27 threads; cycles, instructions, IPC, branch misses, dTLB loads/misses |
+| CPU samples | 12,511 samples with Java frames |
+| off-CPU | 68 samples, 23.6 s total, all JVM-internal futex waits |
+| futex | 67 waits, 23.3 s total |
+| handoffs | 77 wakeup→switch hops, all same-process JVM-internal |
+| c2c | separate 3 s capture: 48 hotspot rows, 0 data-address mappings resolved |
+
+### What it showed
 
 Per-process PMU, same 6 s window (fixed vs variable layout):
 
@@ -162,22 +200,29 @@ the memory-level-parallelism explanation: fixed stride removes the
 header → length → next-offset dependency, so the consumer stalls less. jprof
 *confirmed* that mechanism; it did not invent the change.
 
-It also made two things visible that a throughput number hides:
+The CPU samples said the same thing from the other direction:
 
-- **31% of consumer CPU samples were `clock_gettime`**, reached through the
-  benchmark's `netDone`/deadline check — not ring code. That kept it out of the
-  hot-path claim, and it is left in place because it acts as backoff.
-- **All off-CPU samples were JVM-internal futex waits** (JIT/GC threads). In a
-  spin run the application threads never park, so an empty producer→consumer
-  handoff table is the correct result, not missing data.
+| Share | Where |
+|---:|---|
+| 31.1% | consumer `netDone → RingConsumer.producerDone → System.nanoTime` (HPET `clock_gettime`) |
+| 23.1% | producer loop: `producerThroughputIpc → writeIpc` |
+| 3.7% | `ask()` inlined into the producer loop |
+| 3.2% | `bidSize()` inlined into the producer loop |
+| 2.4% | `RingConsumer.readInBand → headerAcquire` |
 
-### What jprof ruled out
+31% of consumer CPU was the benchmark's deadline check, not ring code. That
+kept it out of any "hot path" claim, and it is left in place because it acts as
+backoff. All off-CPU samples were JVM-internal futex waits; in a spin run the
+application threads never park, so an empty producer→consumer handoff table is
+the correct result, not missing data.
+
+### What it ruled out
 
 - **False sharing / data-line contention.** `jprof c2c` reported
   `mappings_resolved=0` on this AMD host: every row was a JIT-code line, not a
-  ring data line. So c2c could not adjudicate the contention question at all.
-  That is a profiler limitation on this hardware, not a clean bill of health,
-  and it is reported here as such.
+  ring data line. c2c could not adjudicate contention at all. That is a
+  profiler limitation on this hardware, not a clean bill of health, and it is
+  reported as such.
 - **`llc_misses`.** Unavailable on this AMD host (`perf_event_open` returns
   ENOENT). The `dtlb_*` counters are available, but on this machine
   `dtlb_loads` is a sub-event, not a denominator for all loads, so its ratio is
@@ -201,11 +246,16 @@ otherwise would be dishonest.
 
 ### Operational notes
 
-- `jprof record` needs `CAP_BPF`/`CAP_PERFMON`/`CAP_SYS_PTRACE`. A rebuild of
-  the binary clears them; re-apply with `setcap`.
+- `jprof record` needs `CAP_BPF`/`CAP_PERFMON`/`CAP_SYS_PTRACE`. Rebuilding the
+  binary clears them:
+
+  ```sh
+  sudo setcap cap_bpf,cap_perfmon,cap_sys_ptrace+ep /path/to/jprof
+  ```
+
 - `jprof doctor` can report PMU and c2c as available while `record` still fails
   on its first BPF load, because those probes use `perf_event_open`. That is a
-  real readiness gap, not something to paper over.
+  real readiness gap.
 - The benchmark harness and profiling scripts are intentionally not in this
   repository; it is the ring library only.
 
@@ -238,3 +288,15 @@ SPSC only. There is no MPSC/MPMC, no fragmentation, and no flow control; those
 are different designs. The ring is deliberately small: mapping, header, claim,
 commit, batch read, park. If you need multiple producers or a larger messaging
 stack, Agrona/Aeron are the mature options.
+
+Limits worth knowing:
+
+- Capacity is a power-of-two number of bytes and lives in an `int`, so the data
+  area tops out at 1 GiB. The file is 512 bytes of header plus that capacity.
+- One record's payload is capped at **64 KiB**, because the header stores the
+  length in 16 bits. If you need single messages in the hundreds of KB,
+  Agrona's `OneToOneRingBuffer` allows `capacity/8` (128 KiB on a 1 MiB ring,
+  8 MiB on a 64 MiB ring).
+- Fixed-stride mode allocates one `maxRecord`-sized slot per record, which can
+  waste a lot of the ring for small records. Use the variable-length mode when
+  records vary in size.
