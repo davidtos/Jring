@@ -71,13 +71,32 @@ JDK 25, bounds checks disabled on both rings, 150M-message measured bursts,
 | Jring, variable length | 63.18M msg/s (61.64–63.75M) |
 | Agrona 2.7.2 `OneToOneRingBuffer` | 60.16M msg/s (59.90–61.32M) |
 
-Max-rate latency on a 1 MiB ring, 3 runs: p50 **1.02 µs** (the host's HPET
-timer floor), p99 **2.05 µs** (range 2.05–38.9 µs). Agrona's p99 in the same
-harness was 210–436 µs. Under deliberate pacing at 20M msg/s both transports
-show the same 4.10 µs p50 (that is the harness's 64-message pacing quantum),
-while Jring's p99 is 3.2–6.3 ms and Agrona's is 28–36 ms. That tail is host
-scheduling and queueing, not ring transit, and it is not something this
-repository claims.
+Latency on a 1 MiB ring, every message timestamped:
+
+| Scenario | Ring | p50 | p99 | p99.9 | max |
+|---|---|---|---|---|---|
+| **max rate** (n=3) | Jring fixed | **1.02 µs** | **2.05 µs** | 1.03 ms | 6.05 ms |
+| | Agrona | 1.02 µs | 275 µs | 3.15 ms | 6.13 ms |
+| paced 20M/s (n=3) | Jring fixed | 4.10 µs | **4.19 ms** | 7.34 ms | 7.74 ms |
+| | Agrona | 4.10 µs | 34.60 ms | 37.75 ms | 38.31 ms |
+| paced 10M/s (n=1) | Jring fixed | 6.14 µs | 3.15 ms | 7.34 ms | 7.78 ms |
+| | Agrona | 6.14 µs | 26.21 ms | 29.36 ms | 29.92 ms |
+| paced 1M/s (n=1) | Jring fixed | 76.80 µs | 104 µs | 2.10 ms | 2.79 ms |
+| | Agrona | 76.80 µs | 2.10 ms | 4.19 ms | 4.79 ms |
+
+How to read this honestly:
+
+- At max rate the producer never waits, so this is the closest to true
+  transit: **p50 1.02 µs** (the host's HPET timer floor, i.e. at or below the
+  measurement resolution), **p99 ~2 µs**, with rare stalls in the p99.9/max.
+  The producer stamps a 256-message batch with one clock read, so treat these
+  percentiles as approximate.
+- At paced rates the p50 is **the harness's 64-message pacing quantum**
+  (64 ÷ rate), identical for both rings. It is not ring latency.
+- The paced p99/p99.9/max are host scheduling and queueing tails on a shared
+  4-vCPU VM, not ring cost, and they are not what this repository claims.
+- n=3 medians for the two top rows; n=1 for the 1M/10M rows. A p99 from a
+  single run on this host should be treated as illustrative only.
 
 Caveats, because they matter: this is one shared 4-vCPU host, one payload size,
 and the Agrona row is its ring wrapped over a mapping this project wrote
