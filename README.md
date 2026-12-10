@@ -71,37 +71,57 @@ JDK 25, bounds checks disabled on both rings, 150M-message measured bursts,
 | Jring, variable length | 63.18M msg/s (61.64–63.75M) |
 | Agrona 2.7.2 `OneToOneRingBuffer` | 60.16M msg/s (59.90–61.32M) |
 
-Latency on a 1 MiB ring, every message timestamped:
+Latency is the easiest place to fool yourself, so this section separates two
+regimes.
+
+### Without backpressure
+
+64 MiB ring, 1M msg/s scheduled, n=3, **`full=0` in every run** (the ring never
+filled, so the producer never blocked):
+
+| Ring | p50 | p99 | p99.9 | max |
+|---|---|---|---|---|
+| Jring fixed | 53.25 µs | 104–169 µs | 1.05 ms | 2.2–2.7 ms |
+| Agrona | 54.27 µs | 1.05 ms | 2.10–3.15 ms | 4.3 ms |
+
+The p50 is the harness's **64-message pacing quantum** (64 µs), not ring
+latency, and it is identical for both rings. The p99/p99.9 gap that remains is
+real in this harness, but it is a tail under a 64-message burst pattern and is
+not explained by ring transit. This repository does not claim it as a product
+number.
+
+### Under backpressure
+
+1 MiB ring, max rate and 20M/s scheduled. These rows are **queueing, not
+transit**. The producers logged 1.3–1.4M failed claims (Jring) and 2.1–2.7M
+(Agrona) at max rate, and 1.4M vs 5.3M at 20M/s: the ring was full and the
+producer was blocked, so a record could wait behind the whole backlog.
 
 | Scenario | Ring | p50 | p99 | p99.9 | max |
 |---|---|---|---|---|---|
-| **max rate** (n=3) | Jring fixed | **1.02 µs** | **2.05 µs** | 1.03 ms | 6.05 ms |
+| max rate, ring full (n=3) | Jring fixed | 1.02 µs | 2.05 µs | 1.03 ms | 6.05 ms |
 | | Agrona | 1.02 µs | 275 µs | 3.15 ms | 6.13 ms |
-| paced 20M/s (n=3) | Jring fixed | 4.10 µs | **4.19 ms** | 7.34 ms | 7.74 ms |
+| paced 20M/s, ring full (n=3) | Jring fixed | 4.10 µs | 4.19 ms | 7.34 ms | 7.74 ms |
 | | Agrona | 4.10 µs | 34.60 ms | 37.75 ms | 38.31 ms |
-| paced 10M/s (n=1) | Jring fixed | 6.14 µs | 3.15 ms | 7.34 ms | 7.78 ms |
+| paced 10M/s, ring full (n=1) | Jring fixed | 6.14 µs | 3.15 ms | 7.34 ms | 7.78 ms |
 | | Agrona | 6.14 µs | 26.21 ms | 29.36 ms | 29.92 ms |
-| paced 1M/s (n=1) | Jring fixed | 76.80 µs | 104 µs | 2.10 ms | 2.79 ms |
+| paced 1M/s, ring full (n=1) | Jring fixed | 76.80 µs | 104 µs | 2.10 ms | 2.79 ms |
 | | Agrona | 76.80 µs | 2.10 ms | 4.19 ms | 4.79 ms |
 
-How to read this honestly:
+The large p99 differences here (4.19 ms vs 34.60 ms at 20M/s) mostly say how
+often each consumer falls behind and lets the ring fill, not how long a record
+takes to cross an empty ring. They should not be quoted as transit latency; the
+paced rows are also dominated by the pacing quantum and by the harness's
+per-message clock reads.
 
-- At max rate the producer never waits, so this is the closest to true
-  transit: **p50 1.02 µs** (the host's HPET timer floor, i.e. at or below the
-  measurement resolution), **p99 ~2 µs**, with rare stalls in the p99.9/max.
-  The producer stamps a 256-message batch with one clock read, so treat these
-  percentiles as approximate.
-- At paced rates the p50 is **the harness's 64-message pacing quantum**
-  (64 ÷ rate), identical for both rings. It is not ring latency.
-- The paced p99/p99.9/max are host scheduling and queueing tails on a shared
-  4-vCPU VM, not ring cost, and they are not what this repository claims.
-- n=3 medians for the two top rows; n=1 for the 1M/10M rows. A p99 from a
-  single run on this host should be treated as illustrative only.
+A fair transit comparison needs per-message pacing, no per-message clock read,
+and an isolated host. That has not been done.
 
 Caveats, because they matter: this is one shared 4-vCPU host, one payload size,
 and the Agrona row is its ring wrapped over a mapping this project wrote
-(Agrona ships no IPC wrapper). The throughput lead is single-digit; the tail
-lead is large. None of it has been reproduced on a second machine.
+(Agrona ships no IPC wrapper). The throughput lead is single-digit. The latency
+tail is not yet a claim this repository can defend; see the two regimes above.
+None of it has been reproduced on a second machine.
 
 ## How jprof was used
 
